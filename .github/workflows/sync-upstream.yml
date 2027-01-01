@@ -1,0 +1,47 @@
+name: Sync upstream dev
+
+on:
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-dev
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'ikreva/nimbeam' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Merge upstream without rewriting history
+        shell: bash
+        run: |
+          gh auth setup-git --hostname github.com
+          git init "$RUNNER_TEMP/nimbeam-sync"
+          cd "$RUNNER_TEMP/nimbeam-sync"
+          git remote add origin https://github.com/ikreva/nimbeam.git
+          git remote add upstream https://github.com/Niox1337/nimbeam.git
+          git fetch --no-tags origin dev
+          git fetch --no-tags upstream dev
+          git switch --detach origin/dev
+
+          if git merge-base --is-ancestor upstream/dev HEAD; then
+            echo "Already up to date."
+            exit 0
+          fi
+
+          base=$(git merge-base HEAD upstream/dev)
+          if ! git diff --quiet "$base" HEAD -- . ':(exclude).github/workflows/sync-upstream.yml'; then
+            echo "::error::The fork has changes beyond the sync workflow. Review and merge upstream manually."
+            exit 1
+          fi
+
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge --no-edit upstream/dev
+          git push origin HEAD:refs/heads/dev
