@@ -1,8 +1,9 @@
-name: Sync upstream dev
+name: Sync upstream dev and tags
 
 on:
   schedule:
     - cron: '0 1 * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -14,7 +15,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'ikreva/nimbeam' && github.ref == 'refs/heads/dev'
+    if: github.repository == 'ikreva/nimbeam' && github.ref == 'refs/heads/dev' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 1 * * *')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -45,3 +46,51 @@ jobs:
 
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge --no-edit upstream/dev
           git push origin HEAD:refs/heads/dev
+
+  sync-tags:
+    if: github.repository == 'ikreva/nimbeam' && github.ref == 'refs/heads/dev' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '17 * * * *')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Copy missing upstream tags
+        shell: bash
+        run: |
+          gh auth setup-git --hostname github.com
+          git init "$RUNNER_TEMP/nimbeam-tags"
+          cd "$RUNNER_TEMP/nimbeam-tags"
+          git remote add origin https://github.com/ikreva/nimbeam.git
+          git remote add upstream https://github.com/Niox1337/nimbeam.git
+          origin_tags=$(git ls-remote --tags --refs origin)
+          upstream_tags=$(git ls-remote --tags --refs upstream)
+
+          declare -A existing=()
+          while read -r oid ref; do
+            [[ -n "$ref" ]] || continue
+            existing["$ref"]="$oid"
+          done <<< "$origin_tags"
+
+          fetch_refs=()
+          push_refs=()
+          conflicts=0
+          while read -r oid ref; do
+            [[ -n "$ref" ]] || continue
+            if [[ -z "${existing[$ref]+present}" ]]; then
+              source_ref="refs/upstream-tags/${ref#refs/tags/}"
+              fetch_refs+=("$ref:$source_ref")
+              push_refs+=("$source_ref:$ref")
+            elif [[ "${existing[$ref]}" != "$oid" ]]; then
+              echo "::warning::Same-named tag has a different object and was preserved: $ref"
+              conflicts=1
+            fi
+          done <<< "$upstream_tags"
+
+          if (( ${#push_refs[@]} )); then
+            git fetch --no-tags upstream "${fetch_refs[@]}"
+            git push --atomic origin "${push_refs[@]}"
+          else
+            echo "No missing upstream tags."
+          fi
+
+          exit "$conflicts"
